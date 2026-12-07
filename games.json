@@ -1,0 +1,58 @@
+[
+  {
+    "title": "Twisted Metal III",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\2d3bbc66f51b0f8b1c79e1a3579e6dc4.jpg",
+    "exe": "C:\\Program Files\\Sandboxie-Plus\\Start.exe",
+    "args": "/box:EmulatorBox /wait \"C:\\Emulators\\PCSX2\\pcsx2-qt.exe\" -fullscreen -nogui \"\\\\192.168.1.50\\Games\\PS2\\GodOfWar2.iso\""
+  },
+  {
+    "title": "God of War II",
+    "platform": "PS2",
+    "cover": "C:\\ConsoleUI\\covers\\299af93fcc860730d2c414d576879e91.jpg",
+    "exe": "C:\\Program Files\\Sandboxie-Plus\\Start.exe",
+    "args": "/box:EmulatorBox /wait \"C:\\Emulators\\KytyPS5\\KytyPS5.exe\" --fullscreen \"\\\\192.168.1.50\\Games\\PS5\\PPSA01325\\eboot.bin\""
+  },
+  {
+    "title": "Metal Gear Solid 4: Guns of the Patriots",
+    "platform": "PS3",
+    "cover": "C:\\ConsoleUI\\covers\\e55ceed3343095111951ed1ed7f012da.jpg",
+    "exe": "C:\\Program Files\\Sandboxie-Plus\\Start.exe",
+    "args": "/box:EmulatorBox /wait \"C:\\Emulators\\KytyPS5\\KytyPS5.exe\" --fullscreen \"\\\\192.168.1.50\\Games\\PS5\\PPSA01325\\eboot.bin\""
+  },
+  {
+    "title": "inFAMOUS Second Son",
+    "platform": "PS4",
+    "cover": "C:\\ConsoleUI\\covers\\d0ac8f9b8d618ca5a325f331791349be.jpg",
+    "exe": "C:\\Program Files\\Sandboxie-Plus\\Start.exe",
+    "args": "/box:EmulatorBox /wait \"C:\\Emulators\\KytyPS5\\KytyPS5.exe\" --fullscreen \"\\\\192.168.1.50\\Games\\PS5\\PPSA01325\\eboot.bin\""
+  },
+  {
+    "title": "God of War Ragnarök",
+    "platform": "PS5",
+    "cover": "C:\\ConsoleUI\\covers\\f20d554d8b70ffc8b50bb8612e75bed9.jpg",
+    "exe": "C:\\Program Files\\Sandboxie-Plus\\Start.exe",
+    "args": "/box:EmulatorBox /wait \"C:\\Emulators\\PCSX2\\pcsx2-qt.exe\" -fullscreen -nogui \"\\\\192.168.1.50\\Games\\PS2\\GodOfWar2.iso\""
+  },
+  {
+    "title": "Red Dead Redemption II",
+    "platform": "PS4",
+    "cover": "C:\\ConsoleUI\\covers\\ec2fd5cc6ec44e485f9eaad4dd0257be.jpg",
+    "exe": "C:\\Program Files\\Sandboxie-Plus\\Start.exe",
+    "args": "/box:EmulatorBox /wait \"C:\\Emulators\\PCSX2\\pcsx2-qt.exe\" -fullscreen -nogui \"\\\\192.168.1.50\\Games\\PS2\\GodOfWar2.iso\""
+  },
+  {
+    "title": "Metal Gear Solid 4: Guns of the Patriots",
+    "platform": "PC",
+    "cover": "C:\\ConsoleUI\\covers\\6d6caf6d9a23ea51124650a103c9cfba.jpg",
+    "exe": "steam://launch/2492670",
+    "args": ""
+  },
+  {
+    "title": "WWF War Zone",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\9ea8daf1a973dceeb8293685672abf78.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  }
+]
