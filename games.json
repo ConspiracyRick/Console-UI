@@ -54,5 +54,75 @@
     "cover": "C:\\ConsoleUI\\covers\\9ea8daf1a973dceeb8293685672abf78.jpg",
     "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
     "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Lego Racers",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\c6edfaca518dce1dc24d3256dd849bbc.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Vigilante 8: 2nd Offense",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\bfafa56394b9e936896a9e0bdbb4097e.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "God of War",
+    "platform": "PS2",
+    "cover": "C:\\ConsoleUI\\covers\\2e3a80da10aacc02cf495208a3268a1c.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "God of War",
+    "platform": "PS4",
+    "cover": "C:\\ConsoleUI\\covers\\66fd5930fa8e2cae35680cbd070b6364.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Metal Gear Solid",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\a29e029b7b41a032b0189935f83c9790.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Metal Gear Solid 2: Sons of Liberty",
+    "platform": "PS2",
+    "cover": "C:\\ConsoleUI\\covers\\28165688e6e5d74618507169376b3a9e.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Metal Gear Solid 3: Snake Eater",
+    "platform": "PS2",
+    "cover": "C:\\ConsoleUI\\covers\\4472c9f95514d035da9a0138f9afdf99.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Silent Hill",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\5cb55df6da2aea07d20068176f967c81.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Tekken 3",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\c0d479a62497fc765bf65e3aaa4472fa.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
+  },
+  {
+    "title": "Spyro the Dragon",
+    "platform": "PS1",
+    "cover": "C:\\ConsoleUI\\covers\\e3bfd4306a9d067072eab7b84b3a2d45.jpg",
+    "exe": "C:\\ConsoleUI\\Emulators\\duckstation\\duckstation-qt-x64-ReleaseLTCG.exe",
+    "args": "-fullscreen -nogui \"C:\\ConsoleUI\\Roms\\PS1\\WWF War Zone (v1.1) (Track 1).bin\""
   }
 ]
