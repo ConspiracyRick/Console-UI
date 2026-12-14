@@ -1,12 +1,20 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-# --- DUALSENSE (WINMM) + XINPUT CONTROLLER + WINDOW FOCUS HELPERS ---
-Add-Type @"
+# --- DUALSENSE (WINMM) + XINPUT CONTROLLER + WINDOW FOCUS + DOUBLE-BUFFERED PANEL HELPERS ---
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Forms;
+
+public class DoubleBufferedPanel : Panel {
+    public DoubleBufferedPanel() {
+        this.DoubleBuffered = true;
+        this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+}
 
 public class SteamPopupHelper {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -286,15 +294,26 @@ function Hide-SteamWindows {
     }
 }
 
-$BaseDir      = "C:\ConsoleUI"
-$BadgesDir    = "$BaseDir\badges"
-$GamesJson    = "$BaseDir\games.json"
-$LaunchLog    = "$BaseDir\launch.log"
-$KillExplorer = $true
+$BaseDir        = "C:\ConsoleUI"
+$BadgesDir      = "$BaseDir\badges"
+$GamesJson      = "$BaseDir\games.json"
+$DiscordCfgPath = "$BaseDir\discord.json"
+$LaunchLog      = "$BaseDir\launch.log"
+$KillExplorer   = $true
 
-$BloatProcesses = @(
-    "OneDrive", "Teams", "ms-teams", "Widgets", "WidgetService", "GameBarFTWE"
-)
+if (-not (Test-Path $BaseDir)) {
+    New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null
+}
+
+function Write-LaunchLog([string]$Message) {
+    try {
+        if (-not (Test-Path $BaseDir)) {
+            New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null
+        }
+        $line = "{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Message
+        Add-Content -Path $LaunchLog -Value $line -Encoding UTF8
+    } catch {}
+}
 
 if ($KillExplorer) {
     Get-Process -Name "explorer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -311,11 +330,23 @@ $Tabs = @("Your Collection", "PS5", "PS4", "PS3", "PS2", "PS1", "PC")
 $script:CurrentTabIndex = 0
 $script:FilteredGames   = @($AllGames)
 $script:SelectedIndex   = 0
-$script:FocusOnExit     = $false
+$script:PrevSelectedIdx = -1
+$script:HeaderFocus     = 0   # 0 = Grid, 1 = Exit Button
+$script:PrevHeaderFocus = -1
 $script:GameInSession   = $false
 $script:Tiles           = @()
+$script:TileBasePos     = @()
 $script:TabLabels       = @()
 $script:ColumnsPerRow   = 5
+$script:RowStepY        = 240
+$script:ScrollOffsetY   = 0
+$script:TargetScrollY   = $null
+$script:MaxScrollY      = 0
+
+# Voice chat presence watcher state
+$script:VcWatcherRunspace = $null
+$script:VcWatcherPs       = $null
+$script:VcWatcherState    = $null
 
 # Pause menu state
 $script:GuideWasDown = $false
@@ -394,6 +425,20 @@ $headerTitle.AutoSize = $true
 $headerTitle.Location = New-Object System.Drawing.Point(55, 26)
 $form.Controls.Add($headerTitle)
 
+# Top-bar Voice Chatters Display (passive readout; never focuses Discord)
+$vcBarLabel = New-Object System.Windows.Forms.Label
+$vcBarLabel.Text = ""
+$vcBarLabel.ForeColor = [System.Drawing.Color]::FromArgb(135, 225, 165)
+$vcBarLabel.BackColor = [System.Drawing.Color]::FromArgb(18, 28, 36)
+$vcBarLabel.Font = New-Object System.Drawing.Font("Segoe UI", 10.5, [System.Drawing.FontStyle]::Bold)
+$vcBarLabel.AutoSize = $false
+$vcBarLabel.Size = New-Object System.Drawing.Size(520, 34)
+$vcBarLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$vcBarLabel.AutoEllipsis = $true
+$vcBarLabel.Padding = New-Object System.Windows.Forms.Padding(12, 0, 12, 0)
+$vcBarLabel.Visible = $false
+$form.Controls.Add($vcBarLabel)
+
 $clockLabel = New-Object System.Windows.Forms.Label
 $clockLabel.Text = (Get-Date -Format "h:mm tt")
 $clockLabel.ForeColor = [System.Drawing.Color]::FromArgb(215, 220, 235)
@@ -411,14 +456,15 @@ $desktopBtn.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(70, 82
 $desktopBtn.FlatAppearance.BorderSize = 1
 $desktopBtn.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
 $desktopBtn.Add_MouseEnter({
-    $script:FocusOnExit = $true
+    $script:HeaderFocus = 1
     Update-GridSelection
 })
 $desktopBtn.Add_MouseLeave({
-    $script:FocusOnExit = $false
+    $script:HeaderFocus = 0
     Update-GridSelection
 })
 $desktopBtn.Add_Click({
+    Stop-DiscordVoiceWatcher
     if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
         Start-Process "explorer.exe"
     }
@@ -434,13 +480,336 @@ $tabPanel.BackColor = [System.Drawing.Color]::Transparent
 $tabPanel.WrapContents = $false
 $form.Controls.Add($tabPanel)
 
-# Square Edge-to-Edge Tile Grid
-$gridPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$gridPanel.Location = New-Object System.Drawing.Point(55, 130)
+# Centering Host + Double-Buffered Tile Canvas
+$gridHost = New-Object DoubleBufferedPanel
+$gridHost.Location = New-Object System.Drawing.Point(55, 130)
+$gridHost.BackColor = [System.Drawing.Color]::Transparent
+$form.Controls.Add($gridHost)
+
+$gridPanel = New-Object DoubleBufferedPanel
+$gridPanel.Location = New-Object System.Drawing.Point(0, 0)
 $gridPanel.BackColor = [System.Drawing.Color]::Transparent
-$gridPanel.WrapContents = $true
-$gridPanel.AutoScroll = $true
-$form.Controls.Add($gridPanel)
+$gridHost.Controls.Add($gridPanel)
+
+# ---------------- PASSIVE DISCORD VOICE CHATTER USERNAME WATCHER ----------------
+
+function Get-DiscordToken {
+    if (-not (Test-Path $DiscordCfgPath)) { return $null }
+    try {
+        $raw = Get-Content $DiscordCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $raw -or [string]::IsNullOrWhiteSpace([string]$raw.token)) { return $null }
+        return ([string]$raw.token).Trim()
+    } catch {
+        return $null
+    }
+}
+
+function Stop-DiscordVoiceWatcher {
+    try {
+        if ($null -ne $script:VcWatcherState) { $script:VcWatcherState.Stop = $true }
+    } catch {}
+    try {
+        if ($null -ne $script:VcWatcherPs) {
+            $script:VcWatcherPs.Stop()
+            $script:VcWatcherPs.Dispose()
+            $script:VcWatcherPs = $null
+        }
+    } catch {}
+    try {
+        if ($null -ne $script:VcWatcherRunspace) {
+            $script:VcWatcherRunspace.Close()
+            $script:VcWatcherRunspace.Dispose()
+            $script:VcWatcherRunspace = $null
+        }
+    } catch {}
+    $script:VcWatcherState = $null
+}
+
+function Start-DiscordVoiceWatcher {
+    $token = Get-DiscordToken
+    if ([string]::IsNullOrWhiteSpace($token)) { return }
+
+    Stop-DiscordVoiceWatcher
+
+    $state = [hashtable]::Synchronized(@{
+        Stop        = $false
+        Token       = $token
+        DisplayText = ""
+        LogPath     = $LaunchLog
+    })
+    $script:VcWatcherState = $state
+
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = "STA"
+    $rs.ThreadOptions  = "ReuseThread"
+    $rs.Open()
+
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+
+    $null = $ps.AddScript({
+        param($St)
+
+        function Write-VcLog([string]$Msg) {
+            try {
+                if ($null -ne $St -and -not [string]::IsNullOrWhiteSpace([string]$St.LogPath)) {
+                    $line = "{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Msg
+                    Add-Content -Path $St.LogPath -Value $line -Encoding UTF8
+                }
+            } catch {}
+        }
+
+        $channelNames = @{}
+        $userNames    = @{}
+        # Key: "<guildId>:<userId>" -> @{ ChannelId = "..."; Name = "..." }
+        $activeVoices = @{}
+
+        $rebuildSummary = {
+            $names = @()
+            foreach ($k in $activeVoices.Keys) {
+                $entry = $activeVoices[$k]
+                if ($null -ne $entry -and (-not [string]::IsNullOrWhiteSpace([string]$entry.ChannelId))) {
+                    $uName = [string]$entry.Name
+                    if ([string]::IsNullOrWhiteSpace($uName)) { continue }
+                    $cName = $channelNames[[string]$entry.ChannelId]
+                    if (-not [string]::IsNullOrWhiteSpace([string]$cName)) {
+                        $names += ("{0} ({1})" -f $uName, $cName)
+                    } else {
+                        $names += $uName
+                    }
+                }
+            }
+            $uniqueNames = @($names | Select-Object -Unique)
+            if ($uniqueNames.Count -gt 0) {
+                $St.DisplayText = "VC: " + ($uniqueNames -join ", ")
+            } else {
+                $St.DisplayText = ""
+            }
+        }
+
+        $ws = New-Object System.Net.WebSockets.ClientWebSocket
+        $cts = New-Object System.Threading.CancellationTokenSource
+        $recvTask = $null
+
+        $sendJson = {
+            param($PayloadObj)
+            if ($ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) { return }
+            $json = $PayloadObj | ConvertTo-Json -Depth 8 -Compress
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+            $seg = New-Object System.ArraySegment[byte] -ArgumentList @(,$bytes)
+            $null = $ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
+        }
+
+        try {
+            $uri = New-Object System.Uri("wss://gateway.discord.gg/?v=9&encoding=json")
+            $ws.ConnectAsync($uri, $cts.Token).GetAwaiter().GetResult()
+
+            $heartbeatIntervalMs = 41250
+            $lastHeartbeat = [DateTime]::MinValue
+            $lastSeq = $null
+            $identified = $false
+
+            $buf = New-Object byte[] 65536
+            $segRecv = New-Object System.ArraySegment[byte] -ArgumentList @(,$buf)
+
+            while ((-not $St.Stop) -and ($ws.State -eq [System.Net.WebSockets.WebSocketState]::Open)) {
+                if ($identified -and (([DateTime]::Now - $lastHeartbeat).TotalMilliseconds -ge $heartbeatIntervalMs)) {
+                    & $sendJson @{ op = 1; d = $lastSeq }
+                    $lastHeartbeat = [DateTime]::Now
+                }
+
+                if ($null -eq $recvTask) {
+                    $recvTask = $ws.ReceiveAsync($segRecv, $cts.Token)
+                }
+
+                try {
+                    if (-not $recvTask.Wait(250)) { continue }
+                } catch {
+                    $recvTask = $null
+                    break
+                }
+
+                if ($recvTask.IsFaulted -or $recvTask.IsCanceled) {
+                    $recvTask = $null
+                    break
+                }
+
+                $res = $recvTask.GetAwaiter().GetResult()
+                $recvTask = $null
+
+                if ($res.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) { break }
+                if ($res.Count -le 0) { continue }
+
+                $ms = New-Object System.IO.MemoryStream
+                $ms.Write($buf, 0, $res.Count)
+                while (-not $res.EndOfMessage) {
+                    $more = $ws.ReceiveAsync($segRecv, $cts.Token).GetAwaiter().GetResult()
+                    if ($more.Count -gt 0) { $ms.Write($buf, 0, $more.Count) }
+                    $res = $more
+                }
+                $rawText = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+                $ms.Dispose()
+
+                $pkt = $null
+                try { $pkt = $rawText | ConvertFrom-Json } catch { continue }
+                if ($null -eq $pkt) { continue }
+                if ($null -ne $pkt.s) { $lastSeq = [int]$pkt.s }
+
+                switch ([int]$pkt.op) {
+                    10 {
+                        if ($pkt.d -and $pkt.d.heartbeat_interval) {
+                            $heartbeatIntervalMs = [int]$pkt.d.heartbeat_interval
+                        }
+                        & $sendJson @{
+                            op = 2
+                            d  = @{
+                                token        = $St.Token
+                                capabilities = 16381
+                                properties   = @{
+                                    os                  = "Windows"
+                                    browser             = "Chrome"
+                                    device              = ""
+                                    system_locale       = "en-US"
+                                    browser_user_agent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+                                    browser_version     = "159.0.0.0"
+                                    os_version          = "10"
+                                    referrer            = ""
+                                    referring_domain    = ""
+                                    client_build_number = 693686
+                                }
+                                presence     = @{
+                                    status     = "online"
+                                    since      = 0
+                                    activities = @()
+                                    afk        = $false
+                                }
+                            }
+                        }
+                        $identified = $true
+                        $lastHeartbeat = [DateTime]::Now
+                    }
+                    0 {
+                        if ($pkt.t -eq "READY" -and $pkt.d -and $pkt.d.guilds) {
+                            foreach ($g in $pkt.d.guilds) {
+                                $gId = [string]$g.id
+                                if ($g.channels) {
+                                    foreach ($ch in $g.channels) {
+                                        if (-not [string]::IsNullOrWhiteSpace([string]$ch.id) -and -not [string]::IsNullOrWhiteSpace([string]$ch.name)) {
+                                            $channelNames[[string]$ch.id] = [string]$ch.name
+                                        }
+                                    }
+                                }
+                                if ($g.voice_states) {
+                                    foreach ($vs in $g.voice_states) {
+                                        $uId = [string]$vs.user_id
+                                        $cId = [string]$vs.channel_id
+                                        $key = "{0}:{1}" -f $gId, $uId
+                                        $uName = $userNames[$uId]
+                                        if ($vs.member -and $vs.member.user) {
+                                            $uObj = $vs.member.user
+                                            $uName = if (-not [string]::IsNullOrWhiteSpace([string]$uObj.global_name)) { [string]$uObj.global_name } elseif (-not [string]::IsNullOrWhiteSpace([string]$vs.member.nick)) { [string]$vs.member.nick } else { [string]$uObj.username }
+                                            if (-not [string]::IsNullOrWhiteSpace($uId) -and -not [string]::IsNullOrWhiteSpace($uName)) {
+                                                $userNames[$uId] = $uName
+                                            }
+                                        }
+                                        if (-not [string]::IsNullOrWhiteSpace($cId) -and -not [string]::IsNullOrWhiteSpace($uName)) {
+                                            $activeVoices[$key] = @{ ChannelId = $cId; Name = $uName }
+                                        } else {
+                                            $activeVoices.Remove($key)
+                                        }
+                                    }
+                                }
+                            }
+                            & $rebuildSummary
+                        } elseif ($pkt.t -eq "GUILD_CREATE" -and $pkt.d) {
+                            $gId = [string]$pkt.d.id
+                            if ($pkt.d.channels) {
+                                foreach ($ch in $pkt.d.channels) {
+                                    if (-not [string]::IsNullOrWhiteSpace([string]$ch.id) -and -not [string]::IsNullOrWhiteSpace([string]$ch.name)) {
+                                        $channelNames[[string]$ch.id] = [string]$ch.name
+                                    }
+                                }
+                            }
+                            if ($pkt.d.voice_states) {
+                                foreach ($vs in $pkt.d.voice_states) {
+                                    $uId = [string]$vs.user_id
+                                    $cId = [string]$vs.channel_id
+                                    $key = "{0}:{1}" -f $gId, $uId
+                                    $uName = $userNames[$uId]
+                                    if ($vs.member -and $vs.member.user) {
+                                        $uObj = $vs.member.user
+                                        $uName = if (-not [string]::IsNullOrWhiteSpace([string]$uObj.global_name)) { [string]$uObj.global_name } elseif (-not [string]::IsNullOrWhiteSpace([string]$vs.member.nick)) { [string]$vs.member.nick } else { [string]$uObj.username }
+                                        if (-not [string]::IsNullOrWhiteSpace($uId) -and -not [string]::IsNullOrWhiteSpace($uName)) {
+                                            $userNames[$uId] = $uName
+                                        }
+                                    }
+                                    if (-not [string]::IsNullOrWhiteSpace($cId) -and -not [string]::IsNullOrWhiteSpace($uName)) {
+                                        $activeVoices[$key] = @{ ChannelId = $cId; Name = $uName }
+                                    }
+                                }
+                            }
+                            & $rebuildSummary
+                        } elseif ($pkt.t -eq "VOICE_STATE_UPDATE" -and $pkt.d) {
+                            $vs = $pkt.d
+                            $gId = [string]$vs.guild_id
+                            $uId = [string]$vs.user_id
+                            $cId = [string]$vs.channel_id
+                            $key = "{0}:{1}" -f $gId, $uId
+
+                            $uName = $userNames[$uId]
+                            if ($vs.member -and $vs.member.user) {
+                                $uObj = $vs.member.user
+                                $uName = if (-not [string]::IsNullOrWhiteSpace([string]$uObj.global_name)) { [string]$uObj.global_name } elseif (-not [string]::IsNullOrWhiteSpace([string]$vs.member.nick)) { [string]$vs.member.nick } else { [string]$uObj.username }
+                                if (-not [string]::IsNullOrWhiteSpace($uId) -and -not [string]::IsNullOrWhiteSpace($uName)) {
+                                    $userNames[$uId] = $uName
+                                }
+                            }
+
+                            if ([string]::IsNullOrWhiteSpace($cId)) {
+                                $activeVoices.Remove($key)
+                            } else {
+                                if ([string]::IsNullOrWhiteSpace($uName)) { $uName = "User $uId" }
+                                $activeVoices[$key] = @{ ChannelId = $cId; Name = $uName }
+                            }
+                            & $rebuildSummary
+                        }
+                    }
+                }
+            }
+        } catch {
+            Write-VcLog ("DISCORD VC WATCHER ERR: {0}" -f $_.Exception.Message)
+        } finally {
+            $St.DisplayText = ""
+            try { $cts.Cancel() } catch {}
+            try {
+                if ($ws.State -eq [System.Net.WebSockets.WebSocketState]::Open -or $ws.State -eq [System.Net.WebSockets.WebSocketState]::CloseReceived) {
+                    $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "Closing", [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                }
+            } catch {}
+            try { $ws.Dispose() } catch {}
+            try { $cts.Dispose() } catch {}
+        }
+    })
+    $null = $ps.AddParameter("St", $state)
+
+    $script:VcWatcherRunspace = $rs
+    $script:VcWatcherPs       = $ps
+    $null = $ps.BeginInvoke()
+}
+
+function Sync-VoiceChattersLabel {
+    $desired = ""
+    if ($null -ne $script:VcWatcherState -and (-not [string]::IsNullOrWhiteSpace([string]$script:VcWatcherState.DisplayText))) {
+        $desired = [string]$script:VcWatcherState.DisplayText
+    }
+    if ($vcBarLabel.Text -ne $desired) {
+        $vcBarLabel.Text = $desired
+        $vcBarLabel.Visible = (-not [string]::IsNullOrWhiteSpace($desired))
+        Layout-ShellHeader
+    }
+}
+
+# ------------------------------------------------------------------
 
 function Get-SteamRootPath {
     $reg = Get-ItemProperty -Path "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam" -ErrorAction SilentlyContinue
@@ -504,14 +873,13 @@ function Get-GameInstallState($Game) {
         $libs = Get-SteamLibraryFolders $steamRoot
 
         foreach ($lib in $libs) {
-            $manifest = Join-Path $lib ("appmanifest_{0}.acf" -f $appId)
+            $manifest = Join-Path $lib ("appmanifest_{0}.acf" -f $AppId)
             if (Test-Path $manifest) {
                 $raw = Get-Content $manifest -Raw -ErrorAction SilentlyContinue
                 $stateFlags = 0
                 if ($raw -match '"StateFlags"\s+"(\d+)"') {
                     $stateFlags = [int]$matches[1]
                 }
-                # 4 = StateFullyInstalled; flags with 2/1024 typically indicate queued/downloading/updating
                 if (($stateFlags -band 4) -eq 4 -and (($stateFlags -band 1026) -eq 0)) {
                     return [PSCustomObject]@{ Installed = $true; StatusText = "Installed" }
                 } elseif (($stateFlags -band 1024) -ne 0) {
@@ -538,19 +906,38 @@ function Layout-ShellHeader {
     $topY = [Math]::Max(18, [int][Math]::Round($h * 0.024))
 
     $headerTitle.Location = New-Object System.Drawing.Point($marginX, $topY)
-    $desktopBtn.Location = New-Object System.Drawing.Point(($w - $marginX - $desktopBtn.Width), ($topY + 2))
+    $desktopX = $w - $marginX - $desktopBtn.Width
+    $desktopY = $topY + 2
+    $desktopBtn.Location = New-Object System.Drawing.Point($desktopX, $desktopY)
 
     $clockX = $desktopBtn.Location.X - $clockLabel.Width - 20
     $clockY = $desktopBtn.Location.Y + [int][Math]::Round(($desktopBtn.Height - $clockLabel.Height) / 2)
-    $clockLabel.Location = New-Object System.Drawing.Point([Math]::Max($headerTitle.Right + 20, $clockX), [Math]::Max(0, $clockY))
+    $minClockX = $headerTitle.Right + 24
+    if ($clockX -lt $minClockX) { $clockX = $minClockX }
+    if ($clockY -lt 0) { $clockY = 0 }
+    $clockLabel.Location = New-Object System.Drawing.Point($clockX, $clockY)
+
+    if ($vcBarLabel.Visible) {
+        $availW = $clockLabel.Location.X - $headerTitle.Right - 36
+        if ($availW -lt 180) { $availW = 180 }
+        $vcW = if ($availW -lt 620) { $availW } else { 620 }
+        $vcBarLabel.Size = New-Object System.Drawing.Size($vcW, 34)
+        $vcX = $headerTitle.Right + 18
+        $vcY = $topY + [int][Math]::Round(($headerTitle.Height - $vcBarLabel.Height) / 2)
+        if ($vcY -lt 0) { $vcY = 0 }
+        $vcBarLabel.Location = New-Object System.Drawing.Point($vcX, $vcY)
+    }
 
     $tabY = $headerTitle.Bottom + 12
     $tabPanel.Location = New-Object System.Drawing.Point($marginX, $tabY)
     $tabPanel.Size = New-Object System.Drawing.Size(($w - ($marginX * 2)), 44)
 
     $gridY = $tabPanel.Bottom + 12
-    $gridPanel.Location = New-Object System.Drawing.Point($marginX, $gridY)
-    $gridPanel.Size = New-Object System.Drawing.Size(($w - ($marginX * 2)), [Math]::Max(180, ($h - $gridY - $topY)))
+    $gridHost.Location = New-Object System.Drawing.Point($marginX, $gridY)
+    $gridHostW = $w - ($marginX * 2)
+    $gridHostH = $h - $gridY - $topY
+    if ($gridHostH -lt 180) { $gridHostH = 180 }
+    $gridHost.Size = New-Object System.Drawing.Size($gridHostW, $gridHostH)
 }
 
 function Get-ActiveGameWindow([string]$ProcessNameWithoutExt) {
@@ -575,14 +962,12 @@ function Focus-GameWindow([IntPtr]$Hwnd) {
     }
 }
 
-# Process name to watch: explicit "processName" in games.json wins; otherwise derive it
 function Get-GameTargetName($Game) {
     $procProp = $Game.PSObject.Properties["processName"]
     if ($procProp -and -not [string]::IsNullOrWhiteSpace([string]$procProp.Value)) {
         return [System.IO.Path]::GetFileNameWithoutExtension([string]$procProp.Value)
     }
     if ($Game.exe -notmatch "^steam://") {
-        # Wrapper launchers (Sandboxie Start.exe etc.): first quoted .exe in args is the real program
         if (-not [string]::IsNullOrWhiteSpace([string]$Game.args) -and ([string]$Game.args) -match '"([^"]+\.exe)"') {
             return [System.IO.Path]::GetFileNameWithoutExtension($matches[1])
         }
@@ -592,8 +977,6 @@ function Get-GameTargetName($Game) {
     return $null
 }
 
-# Working directory for the launched program: optional "workingDir" in games.json,
-# otherwise the folder of the real emulator exe
 function Get-GameWorkingDir($Game) {
     $wdProp = $Game.PSObject.Properties["workingDir"]
     if ($wdProp -and -not [string]::IsNullOrWhiteSpace([string]$wdProp.Value)) {
@@ -618,13 +1001,6 @@ function Test-IsElevated {
     }
 }
 
-function Write-LaunchLog([string]$Message) {
-    try {
-        $line = "{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Message
-        Add-Content -Path $LaunchLog -Value $line -Encoding UTF8
-    } catch {}
-}
-
 function Get-GameProcessesByDir([string]$Dir) {
     $result = @()
     if ([string]::IsNullOrWhiteSpace($Dir)) { return $result }
@@ -639,7 +1015,6 @@ function Get-GameProcessesByDir([string]$Dir) {
     return $result
 }
 
-# $Target = object with .Name (process name, optional) and .Dir (install folder, optional)
 function Find-GameWindow($Target) {
     if ($null -eq $Target) { return $null }
     if (-not [string]::IsNullOrWhiteSpace($Target.Name)) {
@@ -686,7 +1061,6 @@ function Update-PauseMenuSelection {
     }
 }
 
-# Returns "resume" or "exit"
 function Show-PauseMenu([string]$GameTitle) {
     $script:MenuIndex  = 0
     $script:MenuResult = $null
@@ -753,7 +1127,6 @@ function Show-PauseMenu([string]$GameTitle) {
     [GameFocusHelper]::ForceForeground($menu.Handle)
     $menu.Activate()
 
-    # The press that opened the menu may still be held; don't let it close the menu instantly
     $guideDown = $true
     $lastNav = [DateTime]::MinValue
     while ($null -eq $script:MenuResult -and (-not $menu.IsDisposed) -and $menu.Visible) {
@@ -802,7 +1175,6 @@ function Stop-GameProcesses($Target, $LaunchedProc) {
         try { if (-not $LaunchedProc.HasExited) { $procs += $LaunchedProc } } catch {}
     }
 
-    # Ask nicely first, then force-kill whatever is left after 3 seconds
     foreach ($p in $procs) { try { [void]$p.CloseMainWindow() } catch {} }
     $deadline = [DateTime]::Now.AddSeconds(3)
     while ([DateTime]::Now -lt $deadline) {
@@ -813,8 +1185,6 @@ function Stop-GameProcesses($Target, $LaunchedProc) {
     foreach ($p in $procs) { try { if (-not $p.HasExited) { $p.Kill() } } catch {} }
 }
 
-# Replaces a 1-second sleep: waits ~1s in 50 ms steps so the PS button feels instant.
-# Returns $true when the player chose "Exit Game" (game processes already stopped).
 function Wait-WithPauseMenu([string]$Title, $Target, $LaunchedProc) {
     if (-not $script:GameInSession) { return $false }
 
@@ -879,7 +1249,6 @@ function Launch-SelectedGame {
             Start-Process -FilePath $game.exe
 
             if (-not $installState.Installed) {
-                # Game wasn't installed yet: keep list visible while Steam begins download/install
                 for ($d = 0; $d -lt 12; $d++) {
                     Hide-SteamWindows
                     Start-Sleep -Milliseconds 500
@@ -942,13 +1311,11 @@ function Launch-SelectedGame {
                     }
 
                     $missingTicks++
-                    # Require 5 consecutive seconds with no matching process/window before assuming the game exited
                     if ($missingTicks -ge 5) {
                         break
                     }
                 }
             } else {
-                # Last resort: no processName and no install folder found
                 for ($s = 0; $s -lt 10; $s++) {
                     Hide-SteamWindows
                     Start-Sleep -Milliseconds 500
@@ -973,7 +1340,6 @@ function Launch-SelectedGame {
             if (-not [string]::IsNullOrWhiteSpace($targetName)) {
                 $target = [PSCustomObject]@{ Name = $targetName; Dir = $null }
 
-                # Wait for the game/emulator window to appear (shell stays up meanwhile)
                 $gameWin = $null
                 $waitedMs = 0
                 while ($waitedMs -lt 45000) {
@@ -1031,29 +1397,90 @@ function Launch-SelectedGame {
     Restore-ShellToForeground
 }
 
-function Update-GridSelection {
-    if ($script:FocusOnExit) {
-        $desktopBtn.BackColor = [System.Drawing.Color]::White
-        $desktopBtn.ForeColor = [System.Drawing.Color]::FromArgb(10, 12, 18)
-        $desktopBtn.FlatAppearance.BorderColor = [System.Drawing.Color]::White
-        $desktopBtn.FlatAppearance.BorderSize = 2
-    } else {
-        $desktopBtn.BackColor = [System.Drawing.Color]::FromArgb(24, 28, 44)
-        $desktopBtn.ForeColor = [System.Drawing.Color]::FromArgb(205, 215, 235)
-        $desktopBtn.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(70, 82, 115)
-        $desktopBtn.FlatAppearance.BorderSize = 1
+function Apply-GridScrollOffset([int]$OffsetY) {
+    $clamped = [Math]::Max(0, [Math]::Min($script:MaxScrollY, $OffsetY))
+    if ($clamped -eq $script:ScrollOffsetY) { return }
+    $script:ScrollOffsetY = $clamped
+    $newTop = -$clamped
+    if ($gridPanel.Top -ne $newTop) {
+        $gridPanel.Top = $newTop
+    }
+}
+
+function Smooth-StepGridScroll {
+    if ($null -eq $script:TargetScrollY) { return }
+    $goalY = [Math]::Max(0, [Math]::Min($script:MaxScrollY, [int]$script:TargetScrollY))
+    $diff = $goalY - $script:ScrollOffsetY
+
+    if ([Math]::Abs($diff) -le 2) {
+        Apply-GridScrollOffset $goalY
+        $script:TargetScrollY = $null
+        return
     }
 
-    for ($i = 0; $i -lt $script:Tiles.Count; $i++) {
-        $tObj = $script:Tiles[$i]
-        $isSel = (-not $script:FocusOnExit) -and ($i -eq $script:SelectedIndex)
-        if ($isSel) {
-            $tObj.Ring.BackColor = [System.Drawing.Color]::White
+    $step = [int][Math]::Round($diff * 0.5)
+    if ($step -eq 0) {
+        $step = if ($diff -gt 0) { 24 } else { -24 }
+    }
+    Apply-GridScrollOffset ($script:ScrollOffsetY + $step)
+}
+
+function Set-TileSelectedState([int]$Index, [bool]$Selected) {
+    if ($Index -lt 0 -or $Index -ge $script:Tiles.Count) { return }
+    $tObj = $script:Tiles[$Index]
+    if ($Selected) {
+        $tObj.Ring.BackColor = [System.Drawing.Color]::White
+        if (-not $tObj.BadgeBar.Visible) {
             $tObj.BadgeBar.Visible = $true
-            $gridPanel.ScrollControlIntoView($tObj.Slot)
-        } else {
-            $tObj.Ring.BackColor = [System.Drawing.Color]::Transparent
+            $tObj.BadgeBar.BringToFront()
+        }
+    } else {
+        $tObj.Ring.BackColor = [System.Drawing.Color]::Transparent
+        if ($tObj.BadgeBar.Visible) {
             $tObj.BadgeBar.Visible = $false
+        }
+    }
+}
+
+function Update-GridSelection {
+    if ($script:HeaderFocus -ne $script:PrevHeaderFocus) {
+        if ($script:HeaderFocus -eq 1) {
+            $desktopBtn.BackColor = [System.Drawing.Color]::White
+            $desktopBtn.ForeColor = [System.Drawing.Color]::FromArgb(10, 12, 18)
+            $desktopBtn.FlatAppearance.BorderColor = [System.Drawing.Color]::White
+            $desktopBtn.FlatAppearance.BorderSize = 2
+        } else {
+            $desktopBtn.BackColor = [System.Drawing.Color]::FromArgb(24, 28, 44)
+            $desktopBtn.ForeColor = [System.Drawing.Color]::FromArgb(205, 215, 235)
+            $desktopBtn.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(70, 82, 115)
+            $desktopBtn.FlatAppearance.BorderSize = 1
+        }
+        $script:PrevHeaderFocus = $script:HeaderFocus
+    }
+
+    $activeTileIdx = if ($script:HeaderFocus -eq 0) { $script:SelectedIndex } else { -1 }
+    if ($script:PrevSelectedIdx -ne $activeTileIdx) {
+        if ($script:PrevSelectedIdx -ge 0 -and $script:PrevSelectedIdx -lt $script:Tiles.Count) {
+            Set-TileSelectedState $script:PrevSelectedIdx $false
+        }
+        if ($activeTileIdx -ge 0 -and $activeTileIdx -lt $script:Tiles.Count) {
+            Set-TileSelectedState $activeTileIdx $true
+        }
+        $script:PrevSelectedIdx = $activeTileIdx
+    }
+
+    if ($activeTileIdx -ge 0 -and $activeTileIdx -lt $script:TileBasePos.Count) {
+        $base = $script:TileBasePos[$activeTileIdx]
+        $slotTop = $base.Y
+        $slotBottom = $base.Y + $script:RowStepY
+        $viewTop = if ($null -ne $script:TargetScrollY) { [int]$script:TargetScrollY } else { $script:ScrollOffsetY }
+        $viewBottom = $viewTop + $gridHost.ClientSize.Height
+        $pad = 16
+
+        if (($slotBottom + $pad) -gt $viewBottom) {
+            $script:TargetScrollY = [Math]::Max(0, [Math]::Min($script:MaxScrollY, (($slotBottom + $pad) - $gridHost.ClientSize.Height)))
+        } elseif (($slotTop - $pad) -lt $viewTop) {
+            $script:TargetScrollY = [Math]::Max(0, [Math]::Min($script:MaxScrollY, ($slotTop - $pad)))
         }
     }
 }
@@ -1063,6 +1490,11 @@ function Build-LibraryGrid {
     $gridPanel.SuspendLayout()
     $gridPanel.Controls.Clear()
     $script:Tiles = @()
+    $script:TileBasePos = @()
+    $script:ScrollOffsetY = 0
+    $script:TargetScrollY = $null
+    $script:PrevSelectedIdx = -1
+    $script:PrevHeaderFocus = -1
 
     $activeTab = $Tabs[$script:CurrentTabIndex]
     for ($t = 0; $t -lt $script:TabLabels.Count; $t++) {
@@ -1082,40 +1514,58 @@ function Build-LibraryGrid {
     }
 
     $script:SelectedIndex = 0
-    $script:FocusOnExit = $false
+    $script:HeaderFocus = 0
 
-    $usableWidth = [Math]::Max(360, ($gridPanel.ClientSize.Width - 24))
+    $hostW = [Math]::Max(360, $gridHost.ClientSize.Width)
+    $hostH = [Math]::Max(180, $gridHost.ClientSize.Height)
 
-    if ($usableWidth -lt 760) {
+    if ($hostW -lt 760) {
         $script:ColumnsPerRow = 3
-    } elseif ($usableWidth -lt 1150) {
+    } elseif ($hostW -lt 1150) {
         $script:ColumnsPerRow = 4
-    } elseif ($usableWidth -gt 2100) {
+    } elseif ($hostW -gt 2100) {
         $script:ColumnsPerRow = 6
     } else {
         $script:ColumnsPerRow = 5
     }
 
-    $gap = [Math]::Max(10, [int][Math]::Round($usableWidth * 0.008))
+    $gap = [Math]::Max(10, [int][Math]::Round($hostW * 0.008))
     $ringThickness = 4
-    $tileSize = [Math]::Max(150, [Math]::Floor(($usableWidth - ($gap * ($script:ColumnsPerRow - 1))) / $script:ColumnsPerRow))
+    $tileSize = [Math]::Max(150, [Math]::Floor(($hostW - ($gap * ($script:ColumnsPerRow - 1))) / $script:ColumnsPerRow))
     $artSize = $tileSize - ($ringThickness * 2)
+    $script:RowStepY = $tileSize + $gap
+
+    $panelW = ($tileSize * $script:ColumnsPerRow) + ($gap * ($script:ColumnsPerRow - 1))
+    $panelX = [Math]::Max(0, [int][Math]::Floor(($hostW - $panelW) / 2))
+
+    $totalCount = $script:FilteredGames.Count
+    $rowCount = if ($totalCount -gt 0) { [int][Math]::Ceiling($totalCount / [double]$script:ColumnsPerRow) } else { 0 }
+    $totalContentH = if ($rowCount -gt 0) { ($rowCount * $tileSize) + (($rowCount - 1) * $gap) } else { 0 }
+    $script:MaxScrollY = [Math]::Max(0, ($totalContentH - $hostH))
+
+    $gridPanel.Location = New-Object System.Drawing.Point($panelX, 0)
+    $gridPanel.Size = New-Object System.Drawing.Size($panelW, [Math]::Max($hostH, $totalContentH))
 
     $badgeW = [Math]::Max(64, [Math]::Min(104, [int][Math]::Round($artSize * 0.28)))
-    $badgeH = [Math]::Max(24, [int][Math]::Round($badgeW * 0.36))
+    $badgeH = [Math]::Max(24, [Math]::Round($badgeW * 0.36))
     $titleH = 30
     $badgeX = 8
     $badgeY = 18
     $barHeightWithBadge = $badgeY + $badgeH + 6 + $titleH + 6
     $barHeightNoBadge = $titleH + 14
 
-    for ($i = 0; $i -lt $script:FilteredGames.Count; $i++) {
+    for ($i = 0; $i -lt $totalCount; $i++) {
         $idx = $i
         $g = $script:FilteredGames[$i]
+        $row = [int][Math]::Floor($i / [double]$script:ColumnsPerRow)
+        $col = $i % $script:ColumnsPerRow
+        $posX = $col * ($tileSize + $gap)
+        $posY = $row * ($tileSize + $gap)
+        $script:TileBasePos += @{ X = $posX; Y = $posY }
 
         $slot = New-Object System.Windows.Forms.Panel
         $slot.Size = New-Object System.Drawing.Size($tileSize, $tileSize)
-        $slot.Margin = New-Object System.Windows.Forms.Padding(0, 0, $gap, $gap)
+        $slot.Location = New-Object System.Drawing.Point($posX, $posY)
         $slot.BackColor = [System.Drawing.Color]::FromArgb(20, 24, 38)
 
         $ring = New-Object System.Windows.Forms.Panel
@@ -1140,9 +1590,9 @@ function Build-LibraryGrid {
             $fallback.Font = New-Object System.Drawing.Font("Segoe UI", 14, [System.Drawing.FontStyle]::Bold)
             $fallback.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
             $fallback.Dock = [System.Windows.Forms.DockStyle]::Fill
-            $fallback.Add_MouseEnter({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
-            $fallback.Add_Click({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
-            $fallback.Add_DoubleClick({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection; Launch-SelectedGame }.GetNewClosure())
+            $fallback.Add_MouseEnter({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
+            $fallback.Add_Click({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
+            $fallback.Add_DoubleClick({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection; Launch-SelectedGame }.GetNewClosure())
             $pic.Controls.Add($fallback)
         }
 
@@ -1182,12 +1632,12 @@ function Build-LibraryGrid {
 
         $badgeBar.Controls.Add($gameTitleLbl)
 
-        $pic.Add_MouseEnter({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
-        $badgeBar.Add_MouseEnter({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
+        $pic.Add_MouseEnter({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
+        $badgeBar.Add_MouseEnter({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
 
-        $pic.Add_Click({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
-        $pic.Add_DoubleClick({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection; Launch-SelectedGame }.GetNewClosure())
-        $badgeBar.Add_Click({ $script:FocusOnExit = $false; $script:SelectedIndex = $idx; Update-GridSelection; Launch-SelectedGame }.GetNewClosure())
+        $pic.Add_Click({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection }.GetNewClosure())
+        $pic.Add_DoubleClick({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection; Launch-SelectedGame }.GetNewClosure())
+        $badgeBar.Add_Click({ $script:HeaderFocus = 0; $script:SelectedIndex = $idx; Update-GridSelection; Launch-SelectedGame }.GetNewClosure())
 
         $pic.Controls.Add($badgeBar)
         $ring.Controls.Add($pic)
@@ -1203,6 +1653,7 @@ function Build-LibraryGrid {
 
     $gridPanel.ResumeLayout()
     Update-GridSelection
+    Apply-GridScrollOffset 0
 }
 
 for ($t = 0; $t -lt $Tabs.Count; $t++) {
@@ -1223,6 +1674,7 @@ for ($t = 0; $t -lt $Tabs.Count; $t++) {
 }
 
 $form.Add_Shown({
+    Start-DiscordVoiceWatcher
     if (-not $script:GameInSession) {
         Build-LibraryGrid
     }
@@ -1240,23 +1692,31 @@ $form.Add_Activated({
     }
 })
 
+$form.Add_MouseWheel({
+    param($s, $e)
+    if ($script:GameInSession -or $script:MaxScrollY -le 0) { return }
+    $baseTarget = if ($null -ne $script:TargetScrollY) { [int]$script:TargetScrollY } else { $script:ScrollOffsetY }
+    $deltaRows = -($e.Delta / 120.0)
+    $script:TargetScrollY = [Math]::Max(0, [Math]::Min($script:MaxScrollY, [int][Math]::Round($baseTarget + ($deltaRows * $script:RowStepY))))
+})
+
 function Apply-Action([int]$Action) {
     if ($script:GameInSession) { return }
     $total = $script:FilteredGames.Count
     switch ($Action) {
         6 {
-            $script:FocusOnExit = $false
+            $script:HeaderFocus = 0
             $script:CurrentTabIndex = ($script:CurrentTabIndex - 1 + $Tabs.Count) % $Tabs.Count
             Build-LibraryGrid
         }
         7 {
-            $script:FocusOnExit = $false
+            $script:HeaderFocus = 0
             $script:CurrentTabIndex = ($script:CurrentTabIndex + 1) % $Tabs.Count
             Build-LibraryGrid
         }
         1 { # Left
-            if ($script:FocusOnExit) {
-                $script:FocusOnExit = $false
+            if ($script:HeaderFocus -eq 1) {
+                $script:HeaderFocus = 0
                 Update-GridSelection
             } elseif ($total -gt 0) {
                 $script:SelectedIndex = ($script:SelectedIndex - 1 + $total) % $total
@@ -1264,27 +1724,30 @@ function Apply-Action([int]$Action) {
             }
         }
         2 { # Right
-            if ($script:FocusOnExit) {
-                $script:FocusOnExit = $false
-                Update-GridSelection
-            } elseif ($total -gt 0) {
+            if ($total -gt 0) {
                 $script:SelectedIndex = ($script:SelectedIndex + 1) % $total
                 Update-GridSelection
             }
         }
         4 { # Down
-            if ($script:FocusOnExit) {
-                $script:FocusOnExit = $false
+            if ($script:HeaderFocus -ne 0) {
+                $script:HeaderFocus = 0
                 Update-GridSelection
             } elseif ($total -gt 0) {
-                $next = $script:SelectedIndex + $script:ColumnsPerRow
-                if ($next -lt $total) { $script:SelectedIndex = $next; Update-GridSelection }
+                $currRow = [int][Math]::Floor($script:SelectedIndex / [double]$script:ColumnsPerRow)
+                $lastRow = [int][Math]::Floor(($total - 1) / [double]$script:ColumnsPerRow)
+                if ($currRow -lt $lastRow) {
+                    $next = $script:SelectedIndex + $script:ColumnsPerRow
+                    if ($next -ge $total) { $next = $total - 1 }
+                    $script:SelectedIndex = $next
+                    Update-GridSelection
+                }
             }
         }
         3 { # Up
-            if (-not $script:FocusOnExit) {
+            if ($script:HeaderFocus -eq 0) {
                 if ($total -eq 0 -or $script:SelectedIndex -lt $script:ColumnsPerRow) {
-                    $script:FocusOnExit = $true
+                    $script:HeaderFocus = 1
                     Update-GridSelection
                 } else {
                     $prev = $script:SelectedIndex - $script:ColumnsPerRow
@@ -1293,7 +1756,7 @@ function Apply-Action([int]$Action) {
             }
         }
         5 { # Confirm
-            if ($script:FocusOnExit) {
+            if ($script:HeaderFocus -eq 1) {
                 $desktopBtn.PerformClick()
             } else {
                 Launch-SelectedGame
@@ -1317,18 +1780,26 @@ $form.Add_KeyDown({
 })
 
 $script:LastInputTime = [DateTime]::MinValue
+$script:LastSlowTick  = [DateTime]::MinValue
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 80
+$timer.Interval = 50
 $timer.Add_Tick({
     if ($script:GameInSession) {
         Hide-ShellToBackground
         return
     }
 
-    $prevClockWidth = $clockLabel.Width
-    $clockLabel.Text = (Get-Date -Format "h:mm tt")
-    if ($clockLabel.Width -ne $prevClockWidth) {
-        Layout-ShellHeader
+    Smooth-StepGridScroll
+
+    if (([DateTime]::Now - $script:LastSlowTick).TotalMilliseconds -ge 500) {
+        $script:LastSlowTick = [DateTime]::Now
+        Sync-VoiceChattersLabel
+
+        $prevClockWidth = $clockLabel.Width
+        $clockLabel.Text = (Get-Date -Format "h:mm tt")
+        if ($clockLabel.Width -ne $prevClockWidth) {
+            Layout-ShellHeader
+        }
     }
 
     if ($KillExplorer -and $form.Visible) {
@@ -1348,3 +1819,4 @@ $timer.Add_Tick({
 $timer.Start()
 
 [System.Windows.Forms.Application]::Run($form)
+Stop-DiscordVoiceWatcher
